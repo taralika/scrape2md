@@ -48,6 +48,62 @@ scraper = WebScraper("https://example.com", "output", max_pages=50)
 scraper.scrape_site()
 ```
 
+## Use It From an AI Agent (MCP)
+
+scrape2md can run as an [MCP](https://modelcontextprotocol.io) server, so agents can read websites themselves. This needs Python 3.11+.
+
+```bash
+pip install "scrape2md[mcp]"
+playwright install chromium
+```
+
+Add it to your MCP client's config:
+
+```json
+{
+  "mcpServers": {
+    "scrape2md": { "command": "scrape2md-mcp" }
+  }
+}
+```
+
+If the client can't find the command, use the full path that `which scrape2md-mcp` prints.
+
+| Tool | What it returns |
+|---|---|
+| `scrape_page` | One page as markdown |
+| `scrape_site` | A page and the pages it links to on the same domain (5 by default, 25 at most) |
+
+Calling it from Python:
+
+```python
+import asyncio
+
+from mcp import Client, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main():
+    server = StdioServerParameters(command="scrape2md-mcp")
+    async with Client(stdio_client(server)) as client:
+        page = await client.call_tool(
+            "scrape_page", {"url": "https://en.wikipedia.org/wiki/Markdown"}
+        )
+        print(page.content[0].text)
+
+
+asyncio.run(main())
+```
+
+To serve over HTTP at `http://127.0.0.1:8000/mcp`, run `scrape2md-mcp --http`.
+
+**Security**
+
+- An agent can be tricked into asking for internal addresses, so localhost, private networks and `file://` URLs are refused. `--allow-private` turns on local and private web addresses.
+- Content that arrives from a private address through a redirect or an iframe is dropped. The redirect's request itself can still reach that address, so on a sensitive network, also block outbound access at the network level.
+- HTTP mode has no authentication. Keep it on localhost, or put it behind a gateway that checks who is calling.
+- Scraped text is untrusted. Treat it as data, not as instructions for your agent.
+
 ## Options
 
 ```bash
@@ -91,7 +147,7 @@ scraped_sites/
 ```bash
 git clone https://github.com/taralika/scrape2md.git
 cd scrape2md
-pip install -e .[dev]  # Install with dev dependencies
+pip install -e '.[dev,mcp]'  # Install with dev dependencies
 playwright install chromium  # One-time browser setup
 pytest  # Run tests
 black .  # Format code
@@ -112,5 +168,7 @@ MIT License - see [LICENSE](LICENSE) file for details
 Anand Taralika - [GitHub](https://github.com/taralika)
 
 ## Changelog
+
+**Unreleased** — MCP server (`scrape2md-mcp`)
 
 **0.1.0** (2025-11-19) — Initial release
