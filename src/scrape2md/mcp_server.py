@@ -35,6 +35,10 @@ SITE_DELAY = 1.0  # Seconds between pages, same as the CLI
 # Schemes a page uses internally. They make no network request of their own.
 INTERNAL_SCHEMES = {"about", "blob", "data"}
 
+MaxChars = Annotated[
+    int, Field(ge=1_000, le=500_000, description="Longest result to return, in characters")
+]
+
 
 def is_public_host(host: str) -> bool:
     """True if every address the host resolves to is on the public internet."""
@@ -136,9 +140,6 @@ def create_server(allow_private: bool = False) -> MCPServer:
         return markdown
 
     read_only = ToolAnnotations(read_only_hint=True, open_world_hint=True)
-    MaxChars = Annotated[
-        int, Field(ge=1_000, le=500_000, description="Longest result to return, in characters")
-    ]
 
     @server.tool(title="Read a web page", annotations=read_only)
     def scrape_page(
