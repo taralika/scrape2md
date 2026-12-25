@@ -10,9 +10,9 @@ import time
 import hashlib
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, urlunparse, parse_qs
-from typing import Set, Dict, List, Optional, Tuple
+from typing import Callable, Set, Dict, List, Optional, Tuple
 
-from playwright.sync_api import sync_playwright, Page, TimeoutError as PlaywrightTimeout
+from playwright.sync_api import sync_playwright, Page, Route, TimeoutError as PlaywrightTimeout
 from bs4 import BeautifulSoup
 import html2text
 import requests
@@ -98,7 +98,8 @@ class WebScraper:
     """Scrapes websites and converts them to markdown format."""
     
     def __init__(self, base_url: str, output_dir: str, max_pages: int = DEFAULT_MAX_PAGES, 
-                 delay: float = DELAY, download_images: bool = False):
+                 delay: float = DELAY, download_images: bool = False,
+                 url_allowed: Optional[Callable[[str], bool]] = None):
         """
         Initialize the web scraper.
         
@@ -108,16 +109,20 @@ class WebScraper:
             max_pages: Maximum number of pages to scrape
             delay: Delay between requests in seconds
             download_images: Whether to download images
+            url_allowed: Optional check for every URL the browser requests. URLs it
+                rejects are not loaded, and their content is never saved.
         """
         self.base_url = base_url
         self.output_dir = Path(output_dir)
         self.max_pages = max_pages
         self.delay = delay
         self.download_images = download_images
+        self.url_allowed = url_allowed
         
         # Track visited URLs to avoid duplicates
         self.visited_urls: Set[str] = set()
         self.downloaded_files: Dict[str, str] = {}
+        self.errors: Dict[str, str] = {}  # Map URL to the error that stopped it
         self.saved_pages: Dict[str, str] = {}  # Map content hash to filename
         self.url_title_map: Dict[str, str] = {}  # Dynamic mapping from URL patterns to page titles
         
@@ -372,6 +377,10 @@ class WebScraper:
         print(f"  Found {len(iframes)} frame(s) on page")
         
         for idx, frame in enumerate(iframes):
+            # A frame can redirect after its first request was allowed
+            if self.url_allowed and not self.url_allowed(frame.url):
+                print(f"  Skipped frame {idx}: URL not allowed")
+                continue
             try:
                 frame_html = frame.content()
                 frame_soup = BeautifulSoup(frame_html, 'html.parser')
@@ -568,6 +577,10 @@ class WebScraper:
         try:
             page.goto(url, wait_until='domcontentloaded', timeout=MAIN_RESOURCE_TIMEOUT)
             
+            # The page may have redirected somewhere that isn't allowed
+            if self.url_allowed and not self.url_allowed(page.url):
+                raise PermissionError("redirected to a URL that is not allowed")
+            
             google_embeds = self.detect_google_embeds(page)
             if google_embeds:
                 print(f"  Note: Found {len(google_embeds)} Google embed(s)")
@@ -702,7 +715,15 @@ class WebScraper:
             
         except Exception as e:
             print(f"  Error scraping {url}: {e}")
+            self.errors[url] = str(e)
             return [], []
+    
+    def _block_disallowed(self, route: Route) -> None:
+        """Abort browser requests that url_allowed rejects."""
+        if self.url_allowed and not self.url_allowed(route.request.url):
+            route.abort()
+        else:
+            route.continue_()
     
     def scrape_site(self):
         """Scrape entire site starting from base URL."""
@@ -713,8 +734,12 @@ class WebScraper:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context(
-                user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                user_agent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                # Service workers can make requests that routing doesn't see
+                service_workers='block' if self.url_allowed else 'allow'
             )
+            if self.url_allowed:
+                context.route('**/*', self._block_disallowed)
             page = context.new_page()
             
             high_priority_urls = [self.normalize_url(self.base_url)]
@@ -730,6 +755,10 @@ class WebScraper:
                     break
                 else:
                     break
+                
+                if self.url_allowed and not self.url_allowed(url):
+                    print(f"\nSkipped: URL not allowed: {url}")
+                    continue
                 
                 high_pri, low_pri = self.scrape_page(page, url)
                 high_priority_urls.extend(high_pri)
